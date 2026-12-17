@@ -59,3 +59,19 @@ Response-only payloads target internal IPs that never reach your collaborator â€
 ## Author
 
 [zwanski](https://zwanski.bio) â€” Zwanski Tech / Tinosoft Informatique
+
+## Responsible use and privacy
+
+Use only on applications for which you have explicit testing authorization. Configure a collaborator endpoint that you control or are permitted to use, and ensure the program rules allow out-of-band testing. Do not probe cloud metadata services, internal networks, or third-party infrastructure unless that exact activity is explicitly authorized in a controlled test environment.
+
+Treat callback evidence as sensitive: avoid putting personal data or secrets in payloads, restrict access to interaction logs, and delete test data when the engagement requires it. A DNS callback alone is not proof that an HTTP request reached the intended service. Validate findings without retrieving or exposing credentials or private metadata.
+
+## Interpreting results
+
+A positive callback establishes an interaction with the configured collaborator, not automatically the impact or exploitability of the application. Correlate the unique token, request context, and timing; document the exact authorized input point and reproduce with a harmless marker.
+
+## Project discovery
+
+**Suggested GitHub topics:** ssrf, oast, interactsh, application-security, security-testing, python
+
+For bug reports and feature requests, open a GitHub issue with a minimal reproduction and sanitized evidence. Contributions should include tests or a clear validation procedure. Please read the license before reusing or redistributing this project.
