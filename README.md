@@ -1,77 +1,138 @@
 # ssrfmap
 
-Blind SSRF detection tool with Interactsh out-of-band (OAST) callback correlation.
+**Blind SSRF detection with out-of-band (OAST) callback correlation, for bug bounty hunters and pentesters.** ssrfmap registers its own [Interactsh](https://github.com/projectdiscovery/interactsh) session, fires 14 SSRF payloads into one parameter, each tagged with a unique token, then decrypts the callbacks and tells you exactly which payload made the server call out, and over DNS or HTTP.
 
-## How OAST Correlation Works
+> Not to be confused with [swisskyrepo/SSRFmap](https://github.com/swisskyrepo/SSRFmap): this is a different, smaller tool focused on confirming *blind* SSRF through OAST callbacks.
 
-Blind SSRF leaves no trace in the response — the only signal is the server making an outbound request to a host you control. ssrfmap uses the Interactsh protocol for this:
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
+[![CI](https://github.com/zwanski2019/ssrfmap/actions/workflows/ci.yml/badge.svg)](https://github.com/zwanski2019/ssrfmap/actions/workflows/ci.yml)
+[![Last commit](https://img.shields.io/github/last-commit/zwanski2019/ssrfmap)](https://github.com/zwanski2019/ssrfmap/commits/main)
+[![GitHub stars](https://img.shields.io/github/stars/zwanski2019/ssrfmap?style=social)](https://github.com/zwanski2019/ssrfmap/stargazers)
 
-1. Generate an RSA-2048 keypair, register the public key + secret + 20-char correlation-id with the server
-1. Registered host = `{correlation_id}{13 random}.oast.fun`
-1. Each payload prepends a **unique token label** (`{token}.{host}`) so every callback is individually attributable
-1. Poll `/poll` — the server returns one RSA-OAEP-encrypted AES key for the batch, plus per-interaction blobs (`16-byte IV ‖ AES-256-CFB ciphertext`)
-1. Decrypt the batch key with the private RSA key, CFB-decrypt each blob, match the token back to the payload
+[Features](#features) • [Install](#install) • [Usage](#usage) • [How it works](#how-it-works) • [Contributing](#contributing)
 
-### DNS vs HTTP callback
+![ssrfmap --help](assets/demo.svg)
 
-|Callback        |Meaning                                  |Verdict      |
-|----------------|-----------------------------------------|-------------|
-|HTTP interaction|Server actually made the request         |**CONFIRMED**|
-|DNS interaction |Host was resolved but no request followed|**PARTIAL**  |
-|None            |No callback received                     |NONE         |
+## Features
+
+- **Built-in Interactsh client.** RSA-2048 keypair, registration, polling and decryption (RSA-OAEP-SHA256 batch key, AES-256-CFB per interaction). No separate `interactsh-client` binary needed.
+- **Per-payload attribution.** Every OAST payload gets its own token label (`z00ssrf.<your-host>`, `z01ssrf...`), so each callback maps back to the exact technique that triggered it.
+- **DNS vs HTTP verdicts.** An HTTP callback means the server made the request (`CONFIRMED`); a DNS-only callback means it resolved the host but no request followed (`PARTIAL`).
+- **14 payloads in two groups.** 6 OAST-tracked (direct, Gopher, Dict, `@`/`#` parser confusion, redirect to IMDS) and 8 response-only (decimal, octal and hex IP, IPv6 loopback, `localhost`, `0.0.0.0`, AWS IMDS, GCP metadata).
+- **Metadata leak check.** Flags AWS and GCP metadata markers (`ami-id`, `instance-identity`, `AccessKeyId`, `SecretAccessKey`, `computeMetadata`) in the response body.
+- **Self-hosted collaborator.** `--collaborator` points at your own Interactsh server.
+- **Matrix plus JSON.** Technique / Detect / Token / Callback / Verdict table, and a JSON report with the per-payload history and every decrypted interaction.
 
 ## Install
 
+Python 3.9+. One-liner with [pipx](https://pipx.pypa.io) or [uv](https://docs.astral.sh/uv/):
+
 ```bash
-pip install httpx cryptography
+pipx install git+https://github.com/zwanski2019/ssrfmap
+# or
+uv tool install git+https://github.com/zwanski2019/ssrfmap
 ```
+
+Try it without installing:
+
+```bash
+uvx --from git+https://github.com/zwanski2019/ssrfmap ssrfmap --help
+```
+
+From source:
+
+```bash
+git clone https://github.com/zwanski2019/ssrfmap
+cd ssrfmap
+pip install "httpx>=0.23,<0.28" "cryptography>=41"
+python3 ssrfmap.py --help
+```
+
+httpx is pinned below 0.28 because ssrfmap passes `proxies=` to `httpx.Client`, which httpx 0.28 removed.
 
 ## Usage
 
 ```bash
-python3 ssrfmap.py --url "https://target.com/api?fetch=x" --param fetch \
-  --headers "Cookie: session=abc123" \
-  --wait 15
+# GET parameter, session cookie, wait 15 s for callbacks
+ssrfmap --url "https://target.example/api?fetch=x" --param fetch \
+  --headers "Cookie: session=abc123" --wait 15
+
+# POST form field (existing query parameters stay in the URL)
+ssrfmap --url "https://target.example/webhook/test" --param callback_url --method POST
+
+# Your own Interactsh server instead of the public oast.fun
+ssrfmap --url "https://target.example/preview?u=x" --param u --collaborator oast.example.net
+
+# Several headers, through Burp, custom report path
+ssrfmap --url "https://target.example/img?src=x" --param src \
+  --headers $'Cookie: session=abc123\nAuthorization: Bearer eyJ...' \
+  --proxy http://127.0.0.1:8080 --output img_ssrf.json
 ```
 
-## Payload Set
+| Flag | Default | Description |
+|---|---|---|
+| `--url URL` | required | Target URL. Its existing query parameters are kept. |
+| `--param PARAM` | required | Parameter to inject the payloads into. |
+| `--method METHOD` | `GET` | `POST` sends the payload as a form field; any other value sends a GET with the payload in the query string. |
+| `--headers HEADERS` | none | Extra headers, newline-separated. |
+| `--proxy PROXY` | none | Proxy for requests to the target (not for the collaborator). |
+| `--collaborator HOST` | `oast.fun` | Interactsh server to register with. |
+| `--wait SECONDS` | `10` | How long to wait after the last payload before polling. Raise it for slow, async backends. |
+| `--output FILE` | `ssrfmap_results.json` | JSON report path. |
 
-|Detection         |Techniques                                                                      |
-|------------------|--------------------------------------------------------------------------------|
-|**OAST-trackable**|Direct callback, Gopher, Dict, Parser confusion (`@`/`#`), Redirect→IMDS        |
-|**Response-only** |Decimal/Octal/Hex IP, IPv6 `[::1]`, localhost, `0.0.0.0`, AWS IMDS, GCP metadata|
+Requests to the target use `User-Agent: ssrfmap/2.0`, do not follow redirects (so a redirect chain is tested server-side, not by ssrfmap) and do not verify TLS certificates.
 
-Response-only payloads target internal IPs that never reach your collaborator — they’re detected via metadata leakage in the response body, not via callback. The `Detect` column in the output table shows which is which.
+### Payload set
 
-## Output
+| Detection | Techniques |
+|---|---|
+| **OAST-trackable** | Direct callback, Gopher, Dict, parser confusion (`@` / `#`), redirect to IMDS |
+| **Response-only** | Decimal / octal / hex IP, IPv6 `[::1]`, `localhost`, `0.0.0.0`, AWS IMDS, GCP metadata |
 
-- Matrix: Technique / Detect type / Token / Callback / Verdict
-- Metadata leak flag (AWS keys, instance identity, GCP metadata in response body)
-- Full decrypted interaction logs + per-payload history in JSON
+Response-only payloads target internal addresses that never reach your collaborator. They are detected only through metadata markers in the response body; the `Detect` column shows which group each payload is in. The redirect-to-IMDS payload is tracked by its callback; whether a redirect then happens depends on what your collaborator answers.
 
-## Notes
+### Verdicts
 
-- Default collaborator is `oast.fun`; use `--collaborator` for self-hosted interactsh
-- `--wait` controls how long to wait before polling (default 10s); increase for slow async backends
-- `follow_redirects=False` so the Redirect→IMDS chain is tested server-side, not client-side
-- For GCP metadata, the real endpoint requires a `Metadata-Flavor: Google` header server-side — flagged but may need a header-injection SSRF to fully exploit
+| Callback | Meaning | Verdict |
+|---|---|---|
+| HTTP interaction | The server actually made the request | **CONFIRMED** |
+| Metadata markers in the response | Internal metadata content came back | **CONFIRMED** (`Response leak`) |
+| DNS interaction only | The host was resolved, no request followed | **PARTIAL** |
+| None | No callback received | NONE |
 
-## Author
+## How it works
 
-[zwanski](https://zwanski.bio) — Zwanski Tech / Tinosoft Informatique
+Blind SSRF leaves no trace in the response; the only signal is the server making an outbound request to a host you control. ssrfmap speaks the Interactsh protocol for this:
 
-## Responsible use and privacy
+1. Generate an RSA-2048 keypair; register the public key, a secret and a 20-character correlation id with the server.
+2. The registered host is `{correlation_id}{13 random chars}.{server}` (for example `...oast.fun`).
+3. Each OAST payload prepends a **unique token label** (`{token}.{host}`), so every callback is individually attributable.
+4. After `--wait` seconds, poll `/poll`. The server returns one RSA-OAEP-encrypted AES key for the batch, plus per-interaction blobs (`16-byte IV ‖ AES-256-CFB ciphertext`).
+5. Decrypt the batch key with the private RSA key, CFB-decrypt each blob and match the token back to the payload. An HTTP interaction upgrades a payload to `CONFIRMED`; a DNS one marks it `PARTIAL`.
 
-Use only on applications for which you have explicit testing authorization. Configure a collaborator endpoint that you control or are permitted to use, and ensure the program rules allow out-of-band testing. Do not probe cloud metadata services, internal networks, or third-party infrastructure unless that exact activity is explicitly authorized in a controlled test environment.
+**Notes.** GCP's real metadata endpoint requires a `Metadata-Flavor: Google` header, so that payload is flagged but may need a header-injection SSRF to fully exploit. The default collaborator is the public `oast.fun`; use your own Interactsh server when the program or engagement requires it.
 
-Treat callback evidence as sensitive: avoid putting personal data or secrets in payloads, restrict access to interaction logs, and delete test data when the engagement requires it. A DNS callback alone is not proof that an HTTP request reached the intended service. Validate findings without retrieving or exposing credentials or private metadata.
+## Legal
 
-## Interpreting results
+Use ssrfmap only on applications you are explicitly authorised to test, with a collaborator you control or are permitted to use, and only where the program allows out-of-band testing. Do not probe cloud metadata, internal networks or third-party infrastructure unless that exact activity is authorised.
 
-A positive callback establishes an interaction with the configured collaborator, not automatically the impact or exploitability of the application. Correlate the unique token, request context, and timing; document the exact authorized input point and reproduce with a harmless marker.
+Treat callback evidence as sensitive: keep personal data and secrets out of payloads, restrict access to interaction logs and delete test data when the engagement requires it. A positive callback shows an interaction with your collaborator, not the impact: correlate the token, request context and timing, and reproduce with a harmless marker without retrieving credentials or private metadata.
 
-## Project discovery
+## Contributing
 
-**Suggested GitHub topics:** ssrf, oast, interactsh, application-security, security-testing, python
+Bug reports, new payloads and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues in ssrfmap itself privately, as described in [SECURITY.md](SECURITY.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
-For bug reports and feature requests, open a GitHub issue with a minimal reproduction and sanitized evidence. Contributions should include tests or a clear validation procedure. Please read the license before reusing or redistributing this project.
+## License
+
+[MIT](LICENSE) © Mohamed Zwanski ([zwanski.bio](https://zwanski.bio)), Zwanski Tech / Tinosoft Informatique
+
+## More tools by [@zwanski2019](https://github.com/zwanski2019)
+
+- [huntleash](https://github.com/zwanski2019/huntleash): scope firewall for AI hacking agents
+- [forkgap](https://github.com/zwanski2019/forkgap): find the forks, branches and vendored copies a security fix never reached
+- [patchsiblings](https://github.com/zwanski2019/patchsiblings): variant analysis from a repository's own security-fix history
+- [racepwn](https://github.com/zwanski2019/racepwn): HTTP/2 single-packet race condition harness
+- [ssrfmap](https://github.com/zwanski2019/ssrfmap): blind SSRF detection with Interactsh OAST correlation
+- [subtak](https://github.com/zwanski2019/subtak): subdomain takeover verification scanner
+- [routez](https://github.com/zwanski2019/routez): concurrent API route and method fuzzer

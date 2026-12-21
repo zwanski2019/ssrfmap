@@ -1,0 +1,34 @@
+name: Bug report
+description: ssrfmap crashed, misbehaved or gave a wrong result
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove cookies, tokens, customer data and private hostnames before posting. Security issues in ssrfmap itself go through SECURITY.md instead.
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact ssrfmap command you ran (sanitised).
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual
+      description: What you expected, and what happened instead. Paste the relevant output.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: "Output of: python3 --version && pip show ssrfmap httpx cryptography | grep -E '^(Name|Version)'"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: A local fixture, lab, or authorised target where this reproduces.

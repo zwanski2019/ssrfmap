@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest an improvement to ssrfmap
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that ssrfmap doesn't support today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The flag, output or behaviour you'd like, ideally with an example.
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: References
+      description: Writeups, papers or tools that show the technique (optional).
